@@ -1,0 +1,248 @@
+"""
+Bitcoin Market Sentiment & Trader Performance Analysis
+======================================================
+Analyzes the relationship between Fear/Greed sentiment and
+trader performance on Hyperliquid.
+"""
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+import matplotlib.gridspec as gridspec
+import seaborn as sns
+import warnings
+warnings.filterwarnings('ignore')
+
+# ── Style ──────────────────────────────────────────────────────────────────
+plt.style.use('dark_background')
+SENTIMENT_COLORS = {
+    'Extreme Fear': '#e74c3c',
+    'Fear':         '#e67e22',
+    'Neutral':      '#f1c40f',
+    'Greed':        '#2ecc71',
+    'Extreme Greed':'#27ae60',
+}
+SENTIMENT_ORDER = ['Extreme Fear', 'Fear', 'Neutral', 'Greed', 'Extreme Greed']
+
+# ── Load & merge ──────────────────────────────────────────────────────────
+print("Loading data...")
+fg = pd.read_csv('../fear_greed_index.csv' if False else
+                 '/mnt/user-data/uploads/fear_greed_index.csv')
+hd = pd.read_csv('/mnt/user-data/uploads/historical_data.csv')
+
+fg['date'] = pd.to_datetime(fg['date'])
+hd['date'] = pd.to_datetime(
+    hd['Timestamp IST'], format='%d-%m-%Y %H:%M').dt.normalize()
+
+merged = hd.merge(fg[['date', 'value', 'classification']], on='date', how='left')
+closed = merged[merged['Closed PnL'] != 0].copy()
+closed['win'] = closed['Closed PnL'] > 0
+
+print(f"Merged rows: {len(merged):,}  |  Closed trades: {len(closed):,}")
+
+# ── Figure 1: Dashboard (2×3 grid) ────────────────────────────────────────
+fig = plt.figure(figsize=(20, 14))
+fig.patch.set_facecolor('#0d1117')
+gs = gridspec.GridSpec(2, 3, figure=fig, hspace=0.4, wspace=0.35)
+
+ax1 = fig.add_subplot(gs[0, 0])
+ax2 = fig.add_subplot(gs[0, 1])
+ax3 = fig.add_subplot(gs[0, 2])
+ax4 = fig.add_subplot(gs[1, 0])
+ax5 = fig.add_subplot(gs[1, 1])
+ax6 = fig.add_subplot(gs[1, 2])
+
+for ax in [ax1,ax2,ax3,ax4,ax5,ax6]:
+    ax.set_facecolor('#161b22')
+
+# ── 1. Average PnL per trade by sentiment ─────────────────────────────────
+pnl_by_sent = (closed.groupby('classification')['Closed PnL']
+               .mean().reindex(SENTIMENT_ORDER))
+colors_bar = [SENTIMENT_COLORS[s] for s in SENTIMENT_ORDER]
+ax1.bar(range(5), pnl_by_sent.values, color=colors_bar, edgecolor='none', width=0.6)
+ax1.set_xticks(range(5))
+ax1.set_xticklabels([s.replace(' ', '\n') for s in SENTIMENT_ORDER], fontsize=8, color='white')
+ax1.set_ylabel('Avg PnL (USD)', color='white', fontsize=9)
+ax1.set_title('Avg PnL per Trade by Sentiment', color='white', fontsize=11, fontweight='bold')
+ax1.tick_params(colors='white')
+for spine in ax1.spines.values(): spine.set_visible(False)
+for i, v in enumerate(pnl_by_sent.values):
+    ax1.text(i, v + 2, f'${v:.0f}', ha='center', color='white', fontsize=8)
+
+# ── 2. Win rate by sentiment ───────────────────────────────────────────────
+wr = closed.groupby('classification')['win'].mean().reindex(SENTIMENT_ORDER) * 100
+ax2.bar(range(5), wr.values, color=colors_bar, edgecolor='none', width=0.6)
+ax2.set_xticks(range(5))
+ax2.set_xticklabels([s.replace(' ', '\n') for s in SENTIMENT_ORDER], fontsize=8, color='white')
+ax2.set_ylabel('Win Rate (%)', color='white', fontsize=9)
+ax2.set_title('Win Rate by Sentiment', color='white', fontsize=11, fontweight='bold')
+ax2.tick_params(colors='white')
+ax2.set_ylim(0, 105)
+for spine in ax2.spines.values(): spine.set_visible(False)
+for i, v in enumerate(wr.values):
+    ax2.text(i, v + 1, f'{v:.1f}%', ha='center', color='white', fontsize=8)
+
+# ── 3. Long/Short ratio by sentiment ──────────────────────────────────────
+merged['long_open']  = merged['Direction'].eq('Open Long')
+merged['short_open'] = merged['Direction'].eq('Open Short')
+ratio_df = merged.groupby('classification').agg(
+    longs=('long_open','sum'), shorts=('short_open','sum')).reindex(SENTIMENT_ORDER)
+ratio_df['ratio'] = ratio_df['longs'] / ratio_df['shorts']
+
+ax3.bar(range(5), ratio_df['longs'].values,  color='#2ecc71', label='Longs',  width=0.4, align='edge')
+ax3.bar([x+0.4 for x in range(5)], ratio_df['shorts'].values, color='#e74c3c', label='Shorts', width=0.4, align='edge')
+ax3.set_xticks([x+0.4 for x in range(5)])
+ax3.set_xticklabels([s.replace(' ', '\n') for s in SENTIMENT_ORDER], fontsize=8, color='white')
+ax3.set_ylabel('Number of Trades', color='white', fontsize=9)
+ax3.set_title('Long vs Short Opens by Sentiment', color='white', fontsize=11, fontweight='bold')
+ax3.tick_params(colors='white')
+ax3.legend(fontsize=8)
+for spine in ax3.spines.values(): spine.set_visible(False)
+
+# ── 4. Risk/Reward by sentiment ────────────────────────────────────────────
+closed['gain'] = closed['Closed PnL'].clip(lower=0)
+closed['loss'] = closed['Closed PnL'].clip(upper=0)
+rr = closed.groupby('classification').agg(
+    avg_gain=('gain','mean'), avg_loss=('loss','mean')).reindex(SENTIMENT_ORDER)
+rr['rr'] = (rr['avg_gain'] / rr['avg_loss'].abs()).fillna(0)
+
+ax4.bar(range(5), rr['rr'].values, color=colors_bar, edgecolor='none', width=0.6)
+ax4.set_xticks(range(5))
+ax4.set_xticklabels([s.replace(' ', '\n') for s in SENTIMENT_ORDER], fontsize=8, color='white')
+ax4.set_ylabel('Risk/Reward Ratio', color='white', fontsize=9)
+ax4.set_title('Risk/Reward Ratio by Sentiment', color='white', fontsize=11, fontweight='bold')
+ax4.tick_params(colors='white')
+for spine in ax4.spines.values(): spine.set_visible(False)
+for i, v in enumerate(rr['rr'].values):
+    ax4.text(i, v + 0.1, f'{v:.1f}x', ha='center', color='white', fontsize=8)
+
+# ── 5. Volume traded by sentiment ──────────────────────────────────────────
+vol = merged.groupby('classification')['Size USD'].sum().reindex(SENTIMENT_ORDER) / 1e6
+ax5.barh(range(5), vol.values, color=colors_bar, edgecolor='none', height=0.6)
+ax5.set_yticks(range(5))
+ax5.set_yticklabels(SENTIMENT_ORDER, fontsize=8, color='white')
+ax5.set_xlabel('Volume (USD millions)', color='white', fontsize=9)
+ax5.set_title('Total Volume by Sentiment', color='white', fontsize=11, fontweight='bold')
+ax5.tick_params(colors='white')
+for spine in ax5.spines.values(): spine.set_visible(False)
+for i, v in enumerate(vol.values):
+    ax5.text(v + 2, i, f'${v:.0f}M', va='center', color='white', fontsize=8)
+
+# ── 6. Top 5 coins PnL ─────────────────────────────────────────────────────
+top_coins = (closed.groupby('Coin')['Closed PnL'].sum()
+             .sort_values(ascending=False).head(8))
+ax6.barh(range(len(top_coins)), top_coins.values[::-1],
+         color='#58a6ff', edgecolor='none', height=0.6)
+ax6.set_yticks(range(len(top_coins)))
+ax6.set_yticklabels(top_coins.index[::-1], fontsize=9, color='white')
+ax6.set_xlabel('Total PnL (USD)', color='white', fontsize=9)
+ax6.set_title('Top 8 Coins by Total PnL', color='white', fontsize=11, fontweight='bold')
+ax6.tick_params(colors='white')
+for spine in ax6.spines.values(): spine.set_visible(False)
+
+fig.suptitle('Bitcoin Sentiment vs Trader Performance Analysis\nHyperliquid Historical Data',
+             color='white', fontsize=16, fontweight='bold', y=1.01)
+
+plt.savefig('/home/claude/bitcoin_sentiment_analysis/dashboard.png',
+            dpi=150, bbox_inches='tight', facecolor='#0d1117')
+print("Saved dashboard.png")
+plt.close()
+
+# ── Figure 2: Monthly PnL heatmap ──────────────────────────────────────────
+fig2, axes = plt.subplots(1, 2, figsize=(18, 6), facecolor='#0d1117')
+
+closed['month'] = closed['date'].dt.to_period('M')
+monthly_pnl = (closed.groupby(['month','classification'])['Closed PnL']
+               .sum().unstack(fill_value=0).reindex(columns=SENTIMENT_ORDER))
+monthly_pnl.index = monthly_pnl.index.astype(str)
+
+ax_h = axes[0]
+ax_h.set_facecolor('#161b22')
+im = ax_h.imshow(monthly_pnl.values.T, aspect='auto', cmap='RdYlGn')
+ax_h.set_xticks(range(len(monthly_pnl.index)))
+ax_h.set_xticklabels(monthly_pnl.index, rotation=45, ha='right', fontsize=7, color='white')
+ax_h.set_yticks(range(len(SENTIMENT_ORDER)))
+ax_h.set_yticklabels(SENTIMENT_ORDER, fontsize=9, color='white')
+ax_h.set_title('Monthly PnL Heatmap by Sentiment', color='white', fontsize=12, fontweight='bold')
+plt.colorbar(im, ax=ax_h, label='Total PnL (USD)')
+
+# Long/Short ratio line over time
+ax_ls = axes[1]
+ax_ls.set_facecolor('#161b22')
+closed['month_str'] = closed['date'].dt.to_period('M').astype(str)
+monthly_dir = merged.copy()
+monthly_dir['month_str'] = merged['date'].dt.to_period('M').astype(str)
+ls_monthly = monthly_dir.groupby('month_str').agg(
+    longs=('long_open','sum'), shorts=('short_open','sum'))
+ls_monthly['ratio'] = ls_monthly['longs'] / ls_monthly['shorts'].replace(0, np.nan)
+ls_monthly = ls_monthly.dropna()
+
+ax_ls.plot(range(len(ls_monthly)), ls_monthly['ratio'].values,
+           color='#58a6ff', linewidth=2, marker='o', markersize=4)
+ax_ls.axhline(1, color='#f1c40f', linestyle='--', linewidth=1, alpha=0.7, label='Equal L/S')
+ax_ls.fill_between(range(len(ls_monthly)), ls_monthly['ratio'].values, 1,
+                   where=(ls_monthly['ratio'].values > 1), alpha=0.2, color='#2ecc71', label='Long-biased')
+ax_ls.fill_between(range(len(ls_monthly)), ls_monthly['ratio'].values, 1,
+                   where=(ls_monthly['ratio'].values < 1), alpha=0.2, color='#e74c3c', label='Short-biased')
+step = max(1, len(ls_monthly)//8)
+ax_ls.set_xticks(range(0, len(ls_monthly), step))
+ax_ls.set_xticklabels(ls_monthly.index[::step], rotation=45, ha='right', fontsize=7, color='white')
+ax_ls.set_ylabel('Long/Short Ratio', color='white')
+ax_ls.set_title('Long/Short Ratio Over Time', color='white', fontsize=12, fontweight='bold')
+ax_ls.tick_params(colors='white')
+ax_ls.legend(fontsize=8)
+for spine in ax_ls.spines.values(): spine.set_visible(False)
+
+fig2.suptitle('Temporal Patterns in Trader Behavior',
+              color='white', fontsize=14, fontweight='bold')
+plt.tight_layout()
+plt.savefig('/home/claude/bitcoin_sentiment_analysis/temporal_analysis.png',
+            dpi=150, bbox_inches='tight', facecolor='#0d1117')
+print("Saved temporal_analysis.png")
+plt.close()
+
+# ── Figure 3: Top trader analysis ─────────────────────────────────────────
+top_traders = (closed.groupby('Account').agg(
+    total_pnl=('Closed PnL','sum'),
+    trades=('Closed PnL','count'),
+    win_rate=('win','mean')
+).query('trades >= 50').sort_values('total_pnl', ascending=False).head(10))
+
+fig3, axes = plt.subplots(1, 2, figsize=(16, 6), facecolor='#0d1117')
+
+ax_t1 = axes[0]
+ax_t1.set_facecolor('#161b22')
+labels = [f"Trader {i+1}" for i in range(len(top_traders))]
+ax_t1.barh(labels[::-1], top_traders['total_pnl'].values[::-1],
+           color='#58a6ff', edgecolor='none')
+ax_t1.set_xlabel('Total PnL (USD)', color='white')
+ax_t1.set_title('Top 10 Traders by Total PnL', color='white', fontsize=12, fontweight='bold')
+ax_t1.tick_params(colors='white')
+for spine in ax_t1.spines.values(): spine.set_visible(False)
+
+ax_t2 = axes[1]
+ax_t2.set_facecolor('#161b22')
+scatter = ax_t2.scatter(top_traders['win_rate']*100,
+                        top_traders['total_pnl']/1000,
+                        s=top_traders['trades']/10,
+                        c=top_traders['total_pnl'],
+                        cmap='YlOrRd', alpha=0.8, edgecolors='white', linewidths=0.5)
+for i, row in top_traders.reset_index().iterrows():
+    ax_t2.annotate(f"T{i+1}", (row['win_rate']*100, row['total_pnl']/1000),
+                   fontsize=8, color='white', ha='center', va='bottom')
+ax_t2.set_xlabel('Win Rate (%)', color='white')
+ax_t2.set_ylabel('Total PnL (USD thousands)', color='white')
+ax_t2.set_title('Win Rate vs Total PnL\n(bubble size = # trades)', color='white', fontsize=12, fontweight='bold')
+ax_t2.tick_params(colors='white')
+for spine in ax_t2.spines.values(): spine.set_visible(False)
+
+fig3.suptitle('Top Trader Performance Analysis', color='white', fontsize=14, fontweight='bold')
+plt.tight_layout()
+plt.savefig('/home/claude/bitcoin_sentiment_analysis/trader_analysis.png',
+            dpi=150, bbox_inches='tight', facecolor='#0d1117')
+print("Saved trader_analysis.png")
+plt.close()
+
+print("\nAll charts generated successfully!")
+EOF
